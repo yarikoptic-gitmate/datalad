@@ -30,6 +30,9 @@ try:
 except ImportError:
     psutil = None  # type: ignore[assignment]
 
+#: True if *psutil* could be imported (i.e. open-file detection is available).
+HAS_PSUTIL = psutil is not None
+
 lgr = logging.getLogger('datalad.support.openfiles')
 
 # ---------------------------------------------------------------------------

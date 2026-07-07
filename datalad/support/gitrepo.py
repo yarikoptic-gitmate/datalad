@@ -125,7 +125,10 @@ from .network import (
     PathRI,
     is_ssh,
 )
-from .openfiles import get_files_open_for_writing
+from .openfiles import (
+    HAS_PSUTIL,
+    get_files_open_for_writing,
+)
 from .path import (
     get_filtered_paths_,
     get_parent_paths,
@@ -137,6 +140,10 @@ if TYPE_CHECKING:
 # shortcuts
 _curdirsep = curdir + sep
 _pardirsep = pardir + sep
+
+# Whether we already warned in this process about
+# datalad.save.skip-openfiles being non-'none' without psutil installed.
+_warned_openfiles_no_psutil = False
 
 
 lgr = logging.getLogger('datalad.gitrepo')
@@ -3752,6 +3759,25 @@ class GitRepo(CoreGitRepo):
             or ``None``.
         """
         if config == 'none':
+            return files, None
+
+        if not HAS_PSUTIL:
+            # Gracefully degrade to 'none' mode: the user opted into
+            # open-file detection but the optional psutil dependency is
+            # missing.  Warn once per process so the user can recover by
+            # either installing psutil (datalad[misc]) or flipping the
+            # config back to 'none', without aborting the save.
+            global _warned_openfiles_no_psutil
+            if not _warned_openfiles_no_psutil:
+                lgr.warning(
+                    "datalad.save.skip-openfiles=%r requires the optional "
+                    "'psutil' dependency, which is not installed.  "
+                    "Open-file detection is disabled for the rest of this "
+                    "session; install it with 'pip install datalad[misc]' "
+                    "or set datalad.save.skip-openfiles=none to silence "
+                    "this warning.",
+                    config)
+                _warned_openfiles_no_psutil = True
             return files, None
 
         abs_paths = [str(self.pathobj / ut.PurePosixPath(p)) for p in files]
