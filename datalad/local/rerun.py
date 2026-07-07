@@ -497,14 +497,17 @@ def _rerun(dset, results, assume_ready=None, explicit=False, jobs=None):
             if new_base != head:
                 ds_repo.checkout(new_base)
                 head_to_restore, head = head, new_base
-        elif parent != head and ds_repo.is_ancestor(onto, parent):
-            if rerun_action == "run":
-                ds_repo.checkout(parent)
-                head = parent
-            else:
-                _mark_nonrun_result(res, "skip")
-                yield res
-                continue
+        elif parent != head and ds_repo.is_ancestor(onto, parent) \
+                and rerun_action == "run":
+            # Run commits whose parent is an ancestor of `onto` need that
+            # parent checked out to recreate pre-command state.  Non-run
+            # commits in this position (leading regular commits under an
+            # explicit `--since`) must still be cherry-picked via the
+            # skip-or-pick path below; previously they were silently
+            # dropped here, which spliced source-branch SHAs into the
+            # rerun branch's ancestry.
+            ds_repo.checkout(parent)
+            head = parent
         else:
             if parent != head:
                 new_bases[parent] = head
