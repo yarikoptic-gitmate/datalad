@@ -1413,3 +1413,34 @@ def test_check_for_openfiles_invalid_config(tmp_path):
     ):
         with assert_raises(ValueError):
             ds.repo._check_for_openfiles({'dummy.txt': {}}, 'bogus')
+
+
+@pytest.mark.ai_generated
+def test_check_for_openfiles_no_psutil(tmp_path):
+    """When psutil is missing and config != 'none', degrade to 'none' with a
+    one-time warning instead of raising ImportError mid-save (gh-bug 1.4.0)."""
+    import datalad.support.gitrepo as gitrepo_mod
+    ds = Dataset(str(tmp_path)).create(annex=False)
+    files = {'dummy.txt': {}}
+    # Reset the once-per-process flag so this test is independent of order.
+    gitrepo_mod._warned_openfiles_no_psutil = False
+    with patch.object(gitrepo_mod, 'HAS_PSUTIL', False):
+        with swallow_logs(new_level=logging.WARNING) as cml:
+            # First call: should warn and pass files through unchanged
+            out_files, problems = ds.repo._check_for_openfiles(
+                dict(files), 'error')
+            cml.assert_logged(
+                '.*datalad.save.skip-openfiles.*psutil.*not installed')
+        assert out_files == files
+        assert problems is None
+
+        # Second call in the same process: should NOT warn again
+        with swallow_logs(new_level=logging.WARNING) as cml2:
+            out_files, problems = ds.repo._check_for_openfiles(
+                dict(files), 'warning')
+            assert 'psutil' not in cml2.out, \
+                f"warning should fire only once, got: {cml2.out!r}"
+        assert out_files == files
+        assert problems is None
+    # Reset for any subsequent tests.
+    gitrepo_mod._warned_openfiles_no_psutil = False
