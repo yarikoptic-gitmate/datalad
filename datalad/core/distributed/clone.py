@@ -552,7 +552,21 @@ def clone_dataset(
 
     # import in function to circumvent circular import issue
     from datalad.local.run_procedure import _get_proc_configs
-    cfg_proc_specs = _get_proc_configs(cfg_proc, destds) if cfg_proc else []
+    try:
+        cfg_proc_specs = _get_proc_configs(cfg_proc, destds) if cfg_proc else []
+    except ValueError as e:
+        # cfg_proc could not be resolved against the freshly cloned dataset.
+        # The clone has been materialised but is being rejected -- remove
+        # it so the user is left in the same state as before the command.
+        ce = CapturedException(e)
+        rmtree(destds.path, children_only=dest_path_existed)
+        yield get_status_dict(
+            status='error',
+            message=ce.message,
+            exception=ce,
+            **result_props,
+        )
+        return
     for cfg_proc_spec in cfg_proc_specs:
         yield from destds.run_procedure(
             cfg_proc_spec,
