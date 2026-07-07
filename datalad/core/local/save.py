@@ -317,7 +317,7 @@ class Save(Interface):
             post-save HEAD (all changes). This is used by `datalad run` to
             wrap command-created commits but can also be used standalone to
             close a unit of work as a merge.""",
-            constraints=EnsureStr() | EnsureNone()),
+            constraints=EnsureStr(min_len=1) | EnsureNone()),
     )
 
     @staticmethod
