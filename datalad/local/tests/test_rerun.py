@@ -966,36 +966,99 @@ def test_rerun_commit_message_check():
 @skip_if_adjusted_branch
 @with_tempfile(mkdir=True)
 def test_rerun_skip_regular_commits_before_first_runcmd(path=None):
-    """Test for issue #4700: regular commits before first RUNCMD are not cherry-picked"""
-    ds = Dataset(path).create()
-    initial_commit = ds.repo.get_hexsha()
+    """Test for issue #4700: regular commits before first RUNCMD are cherry-picked.
 
-    # Create regular commits before any run commands
-    create_tree(ds.path, {"file1.txt": "content1", "file2.txt": "content2"})
-    ds.save(["file1.txt", "file2.txt"], message="Add files before run")
+    Also covers a follow-up bug introduced by the #4700 fix: a leading
+    non-RUNCMD commit was silently dropped by the elif branch in
+    ``_rerun()``, splicing the original source-branch SHA into the
+    rerun branch's ancestry instead of cherry-picking a fresh copy.
+    Author/committer dates are pinned so the cherry-pick produces a
+    deterministic (and, before the fix, identical-to-source) SHA for
+    the leading non-run commit, which makes the ancestry-leak symptom
+    reproducible across runs.
+    """
+    # Pin author/committer dates so we deterministically exercise the
+    # SHA-collision regime the bug depends on.  Each commit gets a
+    # distinct timestamp to keep per-commit metadata distinct.
+    env = {
+        "GIT_AUTHOR_DATE": "2026-04-01T12:00:00 +0000",
+        "GIT_COMMITTER_DATE": "2026-04-01T12:00:00 +0000",
+    }
+    with patch.dict("os.environ", env):
+        ds = Dataset(path).create()
+        initial_commit = ds.repo.get_hexsha()
 
-    # Create a run command
-    ds.run('echo "run output" > run_output.txt')
+        # Leading non-RUNCMD commit #1 (will become the --since boundary).
+        with patch.dict("os.environ",
+                        {"GIT_AUTHOR_DATE": "2026-04-01T12:01:00 +0000",
+                         "GIT_COMMITTER_DATE": "2026-04-01T12:01:00 +0000"}):
+            create_tree(ds.path, {"file1.txt": "content1"})
+            ds.save("file1.txt", message="Add files before run #1")
+            files1_commit = ds.repo.get_hexsha()
 
-    # Create another regular commit after the run
-    create_tree(ds.path, {"file3.txt": "content3"})
-    ds.save("file3.txt", message="Add file after run")
+        # Leading non-RUNCMD commit #2 (in --since range, must be picked).
+        with patch.dict("os.environ",
+                        {"GIT_AUTHOR_DATE": "2026-04-01T12:02:00 +0000",
+                         "GIT_COMMITTER_DATE": "2026-04-01T12:02:00 +0000"}):
+            create_tree(ds.path, {"file2.txt": "content2"})
+            ds.save("file2.txt", message="Add files before run #2")
+            files2_commit = ds.repo.get_hexsha()
 
-    head_commit = ds.repo.get_hexsha()
+        # The RUNCMD.
+        with patch.dict("os.environ",
+                        {"GIT_AUTHOR_DATE": "2026-04-01T12:03:00 +0000",
+                         "GIT_COMMITTER_DATE": "2026-04-01T12:03:00 +0000"}):
+            ds.run('echo "run output" > run_output.txt')
+            run_commit = ds.repo.get_hexsha()
 
-    # Go back to initial commit and rerun everything
-    ds.repo.checkout(initial_commit, options=["--detach"])
+        # Trailing non-RUNCMD commit (covers the original #4700 scenario).
+        with patch.dict("os.environ",
+                        {"GIT_AUTHOR_DATE": "2026-04-01T12:04:00 +0000",
+                         "GIT_COMMITTER_DATE": "2026-04-01T12:04:00 +0000"}):
+            create_tree(ds.path, {"file3.txt": "content3"})
+            ds.save("file3.txt", message="Add file after run")
+            head_commit = ds.repo.get_hexsha()
 
-    # Rerun from the saved HEAD (issue #4700: without fix, regular commits before
-    # first RUNCMD would be dropped by dropwhile())
-    ds.rerun(revision=head_commit, since=initial_commit, branch="rerun-branch")
+        # Go back to initial commit and rerun {files2, run, files3}
+        # (files1 is the --since boundary and must be excluded).
+        ds.repo.checkout(initial_commit, options=["--detach"])
 
-    # Verify all files exist (with fix, regular commits are no longer dropped)
-    ds.repo.checkout("rerun-branch")
-    ok_exists(op.join(path, "file1.txt"))
-    ok_exists(op.join(path, "file2.txt"))
-    ok_exists(op.join(path, "run_output.txt"))
-    ok_exists(op.join(path, "file3.txt"))
+        # Keep dates pinned during rerun so a buggy cherry-pick of
+        # files2 would produce a SHA identical to ``files2_commit``.
+        with patch.dict("os.environ",
+                        {"GIT_AUTHOR_DATE": "2026-04-01T12:02:00 +0000",
+                         "GIT_COMMITTER_DATE": "2026-04-01T12:02:00 +0000"}):
+            ds.rerun(revision=head_commit, since=files1_commit,
+                     branch="rerun-branch")
+
+        ds.repo.checkout("rerun-branch")
+
+        # Files in range were applied.
+        ok_exists(op.join(path, "file2.txt"))
+        ok_exists(op.join(path, "run_output.txt"))
+        ok_exists(op.join(path, "file3.txt"))
+        # --since boundary excludes file1.txt.
+        assert not op.exists(op.join(path, "file1.txt")), \
+            "file1.txt should be excluded (its commit is the --since boundary)"
+
+        # The rerun-branch ancestry must contain neither the --since
+        # boundary commit nor the original RUN_COMMIT.
+        rerun_ancestry = ds.repo.call_git(
+            ["log", "--format=%H", "rerun-branch"]).split()
+        assert files1_commit not in rerun_ancestry, \
+            f"--since boundary {files1_commit[:7]} leaked into rerun-branch"
+        assert run_commit not in rerun_ancestry, \
+            f"original run commit {run_commit[:7]} leaked into rerun-branch"
+
+        # The leading non-RUNCMD commit (files2) must have been
+        # cherry-picked into a *fresh* commit with a DISTINCT SHA, not
+        # spliced from the source branch.  This is the post-#4700
+        # regression: without the fix, ``files2_commit`` itself appears
+        # in the rerun-branch ancestry.
+        assert files2_commit not in rerun_ancestry, (
+            f"leading non-RUNCMD source SHA {files2_commit[:7]} leaked into "
+            f"rerun-branch ancestry: {rerun_ancestry}"
+        )
 
 
 # -- Tests for rerunning run-merge commits --
