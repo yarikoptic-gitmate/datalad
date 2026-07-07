@@ -66,3 +66,26 @@ RESERVED_NAMES_WIN = {'CON', 'PRN', 'AUX', 'NUL', 'COM1', 'COM2', 'COM3',
                       'LPT9'}
 # Characters that can't be a part of a file name on Windows
 ILLEGAL_CHARS_WIN = "[<>:/\\|?*\"]|[\0-\31]"
+
+
+# Backward-compatibility shim for `GIT_SSH_COMMAND`, which used to be
+# re-exported from this module (since 24d46310, 2021-09-24) and was removed
+# in 1.2.0 (commit e4f3953e). Downstream extensions still importing it from
+# `datalad.consts` would otherwise fail with ImportError. We use a PEP 562
+# module-level `__getattr__` so the import of `datalad.runner.gitrunner`
+# only happens for code that actually requests the legacy name (avoiding
+# the circular-import concern noted in the removal commit).
+def __getattr__(name):
+    if name == 'GIT_SSH_COMMAND':
+        import warnings
+
+        from datalad.runner.gitrunner import GIT_SSH_COMMAND
+        warnings.warn(
+            "Importing GIT_SSH_COMMAND from datalad.consts is deprecated "
+            "and will be removed in a future release; "
+            "import it from datalad.runner.gitrunner instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        return GIT_SSH_COMMAND
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
