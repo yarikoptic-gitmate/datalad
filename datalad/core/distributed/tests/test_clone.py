@@ -1775,6 +1775,34 @@ def test_clone_withcfg(src_path=None, dest=None):
     assert (ds.pathobj / 'README.md').exists()
 
 
+@pytest.mark.ai_generated
+@with_tempfile(mkdir=True)
+@with_tempfile()
+def test_clone_bad_cfgproc_cleans_up(src_path=None, dest=None):
+    # Regression test: an unknown --cfg-proc used to materialise the clone,
+    # fail validation in _get_proc_configs, and leave the destination dir on
+    # disk. The fix surfaces the error as a result record and removes the
+    # half-installed destination.
+    create(src_path)
+    dest_path = Path(dest)
+    assert_false(dest_path.exists())
+    res = clone(
+        src_path, dest,
+        cfg_proc=['NONEXISTENT_PROC_NAME_XYZ'],
+        on_failure='ignore',
+        result_renderer='disabled',
+        result_xfm=None,
+        result_filter=None,
+        return_type='list',
+    )
+    assert_result_count(
+        res, 1,
+        action='install', status='error', path=str(dest_path),
+    )
+    # the destination must NOT remain on disk after the failed clone
+    assert_false(dest_path.exists())
+
+
 @with_tempfile(mkdir=True)
 def test_clone_self_referential_remote(path=None):
     """Test that cloning doesn't recurse infinitely when a remote points to itself
