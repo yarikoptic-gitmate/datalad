@@ -8,10 +8,12 @@
 # ## ### ### ### ### ### ### ### ### ### ### ### ### ### ### ### ### ### ### ##
 """Test save command"""
 
+import argparse
 import itertools
 import logging
 import os
 import os.path as op
+import re
 
 import pytest
 
@@ -21,6 +23,8 @@ from datalad.api import (
     install,
     save,
 )
+from datalad.cli.parser import setup_parser_for_interface
+from datalad.core.local.save import Save
 from datalad.core.local.tests.test_run import (
     _assert_run_merge,
     _merge_ref,
@@ -1328,6 +1332,32 @@ def test_save_since_relpath(path=None):
 
     # The merge should exist because there was an inner commit
     ok_(ds.repo.commit_exists(_merge_ref(ds.repo) + "^2"))
+
+
+@pytest.mark.ai_generated
+def test_save_since_empty_string_rejected_by_cli():
+    """`datalad save --since=""` is rejected up front by the constraint.
+
+    Regression test for the 1.6.0 bug where an empty `--since=` value passed
+    the `EnsureStr() | EnsureNone()` (default min_len=0) constraint, fell
+    through to diff_dataset(fr=""), and surfaced a confusing low-level
+    CommandError about a merge commit. The constraint is now
+    EnsureStr(min_len=1) | EnsureNone(), so empty input is rejected at the
+    CLI/argparse layer with a clear "invalid constraint" message.
+    """
+    parser = argparse.ArgumentParser()
+    setup_parser_for_interface(parser, Save)
+
+    with swallow_outputs() as cmo:
+        assert_raises(SystemExit, parser.parse_args, ['--since', ''])
+        # argparse rejects the empty value via the constraint, not via the
+        # downstream merge-commit logic.
+        ok_(re.search(r"--since.*invalid constraint", cmo.err, re.DOTALL),
+            msg=f"unexpected stderr: {cmo.err!r}")
+
+    # Non-empty value passes the constraint (no SystemExit at parse time).
+    args = parser.parse_args(['--since', 'HEAD'])
+    eq_(args.since, 'HEAD')
 
 
 # -- Tests for datalad.save.skip-openfiles ----------------------------------
